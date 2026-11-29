@@ -724,6 +724,8 @@ function _sparklineHtml(ticker){
   try{
     const cache = S.get('intraday_'+ticker);
     if(!cache || !cache.closes || cache.closes.length < 2) return '';
+    // Never draw an old session as if it were today (shared by the Ticker card and the Watchlist chips).
+    if(typeof _intradayCacheIsCurrent==='function' && !_intradayCacheIsCurrent(cache)) return '';
     const closes = cache.closes.filter((v,i) => v != null);
     if(closes.length < 2) return '';
 

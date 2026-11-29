@@ -163,10 +163,7 @@ async function prefetchAll(){
         if(_fetchUpgrades&&upgrades2!==null)S.set('upgrades_'+t,{data:upgrades2.slice(0,6),ts:nowPT(),tsEpoch:Date.now()});
       }
       // Process intraday sparkline data
-      if(_idRes && _idRes.closes && _idRes.closes.length >= 2){
-        const _idTs=_idRes.timestamps?_idRes.timestamps.map(d=>d instanceof Date?d.getTime():d):null;
-        if(S.set('intraday_'+t,{closes:_idRes.closes,timestamps:_idTs,ts:nowPT(),tsEpoch:Date.now()}))_health.tickers[t].intraday=true;
-      }
+      if(_storeIntradayCache(t,_idRes))_health.tickers[t].intraday=true;
       // Process history
       if(_h2res){
         const _ts2=_h2res.timestamps.map(d=>Math.floor(d.getTime()/1000));

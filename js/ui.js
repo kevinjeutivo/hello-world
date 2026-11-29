@@ -550,6 +550,45 @@ function _premarketStartEpoch(nowMs){
   return _etWallToEpoch(t.y,t.mo,t.d,4,0);
 }
 
+// Epoch ms of the 9:30am ET open of the most recent trading day whose open has
+// already happened (weekends and NYSE holidays skipped). Before Monday's open
+// that is Friday's open; from Monday 9:30am it is Monday's.
+function _lastSessionStartEpoch(nowMs){
+  const t=_etPartsAt(nowMs);
+  for(let back=0;back<=14;back++){
+    const cal=new Date(Date.UTC(t.y,t.mo-1,t.d-back,17,0));
+    const dow=cal.getUTCDay();
+    if(dow===0||dow===6||isNYSEHoliday(cal))continue;
+    const ep=_etWallToEpoch(cal.getUTCFullYear(),cal.getUTCMonth()+1,cal.getUTCDate(),9,30);
+    if(ep<=nowMs)return ep;
+  }
+  return null;
+}
+
+// Is an intraday_<ticker> cache from the latest session that has started? The
+// sparkline has no other way to know it is not drawing an old day as if it were
+// today. The last real bar's time is used (a trailing null bar is skipped); a
+// cache without timestamps falls back to its fetch time; no usable time -> false.
+function _intradayCacheIsCurrent(cache,nowMs){
+  if(!cache)return false;
+  const now=nowMs==null?Date.now():nowMs;
+  let lastBar=null;
+  if(Array.isArray(cache.timestamps)){
+    for(let i=cache.timestamps.length-1;i>=0;i--){
+      const raw=cache.timestamps[i];
+      let ms=raw&&typeof raw.getTime==='function'?raw.getTime():raw;
+      if(typeof ms!=='number'||!isFinite(ms))continue;
+      if(ms<1e10)ms*=1000; // seconds
+      if(cache.closes&&cache.closes[i]==null)continue;
+      lastBar=ms;break;
+    }
+  }
+  if(lastBar==null&&typeof cache.tsEpoch==='number'&&isFinite(cache.tsEpoch))lastBar=cache.tsEpoch;
+  if(lastBar==null)return false;
+  const start=_lastSessionStartEpoch(now);
+  return start!=null&&lastBar>=start;
+}
+
 // ── Price-cache freshness (shared rule) ──────────────────────────────────────
 // While the market window is open (9:30am-5:00pm ET, weekdays) a snapshot is
 // fresh for 5 minutes. Outside the window it is fresh ONLY if it was taken at

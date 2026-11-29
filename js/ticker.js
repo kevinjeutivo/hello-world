@@ -60,7 +60,7 @@ async function loadTicker(){
     // and news/recommendations. Historical earnings (actual vs estimate) now comes
     // from Yahoo's earningsHistory module via quoteSummary, and upgrades/downgrades
     // is only fetched when explicitly enabled in Settings (default off).
-    let earnings,upgrades,ah,qs,h2;
+    let earnings,upgrades,ah,qs,h2,idRes;
     const _finnhubSeq=(async()=>{
       // Some security types (e.g. mutual funds) trigger a 403 from Finnhub's
       // earnings-calendar endpoint rather than an empty result -- caught
@@ -75,10 +75,13 @@ async function loadTicker(){
     const _yahooBatch=Promise.all([
       fetchAfterHoursPrice(t),
       fetchQuoteSummary(t),
-      _tkTimeout(yahooHistory(t,'2y','1d'),15000,'hist2y').catch(()=>null)
+      _tkTimeout(yahooHistory(t,'2y','1d'),15000,'hist2y').catch(()=>null),
+      // 5-minute bars for the Ticker card's sparkline: fetched alongside the price so a refreshed
+      // price never sits next to an old chart. Same call as refreshSingleTicker / Prefetch All.
+      _tkTimeout(yahooHistory(t,'1d','5m'),10000,'intraday').catch(()=>null)
     ]);
     try{
-      [[earnings,upgrades],[ah,qs,h2]]=await Promise.all([_finnhubSeq,_yahooBatch]);
+      [[earnings,upgrades],[ah,qs,h2,idRes]]=await Promise.all([_finnhubSeq,_yahooBatch]);
       // Build snap from Yahoo /quote (via fetchAfterHoursPrice which now returns full quote fields).
       // Some security types -- notably mutual funds, which price once daily
       // via NAV rather than a continuously-updating "regular market price"
@@ -221,6 +224,9 @@ async function loadTicker(){
         if(!isLive)showOfflineBanner(ch2.ts,ch2.tsEpoch);
       }
     }
+    // Sparkline source. Independent of the hist2y result above; a failed or empty intraday
+    // fetch writes nothing and leaves the previous cache (which the sparkline then age-checks).
+    _storeIntradayCache(t,idRes);
     // ── Save pending earnings date + promote passed dates to confirmed ────────
     try{
       // Promote any pending dates that have now passed
@@ -3615,10 +3621,7 @@ async function refreshSingleTicker(){
       const _rlo=_rh2.lows?_rh2.lows.map(v=>v!=null?Math.round(v*100)/100:null):null;
       const _rn=nowPT();
       S.set('hist2y_'+t,{timestamps:_rts,closes:_rcl,volumes:_rvl,adjcloses:_rac,opens:_rop,highs:_rhi,lows:_rlo,ts:_rn,tsEpoch:Date.now()});
-      if(_idRes&&_idRes.closes&&_idRes.closes.length>=2){
-        const _idTs=_idRes.timestamps?_idRes.timestamps.map(d=>d instanceof Date?d.getTime():d):null;
-        S.set('intraday_'+t,{closes:_idRes.closes,timestamps:_idTs,ts:_rn,tsEpoch:Date.now()});
-      }
+      _storeIntradayCache(t,_idRes);
     }catch(e){console.warn('refreshSingle hist2y failed:',t,e?.message);}
     // Historical earnings dates for the chart markers. Called directly here
     // rather than relying on the loadTicker() call at the end of this function

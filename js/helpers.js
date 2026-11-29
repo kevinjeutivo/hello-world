@@ -442,6 +442,16 @@ function _extTimeToMs(t){
   return t<1e12?t*1000:t;
 }
 
+// The ONE writer of the intraday_<ticker> cache (the sparkline's source), shared by
+// loadTicker, refreshSingleTicker and Prefetch All. Timestamps are stored as ms.
+// Returns true when something was written. A response with fewer than two bars
+// is not written, so a failed or empty fetch leaves the existing cache alone.
+function _storeIntradayCache(t,idRes){
+  if(!idRes||!Array.isArray(idRes.closes)||idRes.closes.length<2)return false;
+  const ts=Array.isArray(idRes.timestamps)?idRes.timestamps.map(d=>d&&typeof d.getTime==='function'?d.getTime():d):null;
+  return !!S.set('intraday_'+t,{closes:idRes.closes,timestamps:ts,ts:nowPT(),tsEpoch:Date.now()});
+}
+
 // Cached per-expiration entries for a ticker, chronological:
 // [{date:'YYYY-MM-DD', entry}]. Which dates exist comes from the ticker's own
 // metadata cache (options_<ticker>'s expirationDates list -- metadata only as

@@ -225,7 +225,8 @@ function fmtDate(d){return d.toISOString().split('T')[0];}
 
 function addDays(d,n){const r=new Date(d);r.setDate(r.getDate()+n);return r;}
 // Returns true if we're within market hours through 1 hour after close
-// (9:30am ET open through 5:00pm ET, since market closes 4:00pm ET).
+// (9:30am ET open through 5:00pm ET, since market closes 4:00pm ET; through
+// 2:00pm ET on the 1:00pm early-close days).
 // Used to decide cache-freshness TTLs: a short TTL during this window since
 // prices are actively moving, unlimited (always serve cache) outside it --
 // after-hours/weekend data doesn't change, and the 1hr buffer past close
@@ -247,7 +248,8 @@ function _isMarketActiveWindow(nowMs){
     const etMin=parseInt(parts.find(p=>p.type==='minute').value);
     const etMins=etHour*60+etMin;
     const openMins=9*60+30;  // 9:30am ET
-    const closeBufferMins=17*60; // 5:00pm ET (4:00pm close + 1hr buffer)
+    // 1 hour past the day's real close: 5:00pm ET normally, 2:00pm ET on early-close days.
+    const closeBufferMins=(typeof _getSessionCloseMins==='function'?_getSessionCloseMins(now):960)+60;
     return etMins>=openMins&&etMins<closeBufferMins;
   }catch{return true;} // default to live-fetch behavior on error
 }

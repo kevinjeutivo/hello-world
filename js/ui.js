@@ -158,41 +158,38 @@ function getMarketState(){
   const{now,hour,min,sec,isWeekend,totalMins}=et;
   if(isWeekend)return{state:'closed',reason:'weekend',now,sec};
   if(isNYSEHoliday(now))return{state:'closed',reason:'holiday',now,sec};
-  if(totalMins>=570&&totalMins<960)return{state:'open',totalMins,sec,now};
+  const closeMins=_getSessionCloseMins(now); // 960 normally, 780 on early-close days
+  if(totalMins>=570&&totalMins<closeMins)return{state:'open',totalMins,sec,now};
   if(totalMins>=240&&totalMins<570)return{state:'premarket',totalMins,sec,now};
-  if(totalMins>=960&&totalMins<1200)return{state:'afterhours',totalMins,sec,now};
+  if(totalMins>=closeMins&&totalMins<1200)return{state:'afterhours',totalMins,sec,now};
   return{state:'closed',reason:'overnight',now,sec};
 }
 
 // Returns the closing time of the NYSE session in ET minutes since midnight.
-// Normal close: 960 (4:00pm ET). Early close: 780 (1:00pm ET).
-// Early close days are always the trading day immediately before certain holidays:
-// Independence Day (Jul 4), Thanksgiving (day after), Christmas (Dec 25), New Year's.
+// Normal close: 960 (4:00pm ET). Early close: 780 (1:00pm ET, 10:00am PT).
+// NYSE has exactly three kinds of early-close day:
+//   - the day after Thanksgiving (always a Friday);
+//   - Dec 24, when it falls Mon-Thu (on a Friday it is the observed Christmas
+//     holiday, and on a weekend there is no session);
+//   - Jul 3, when it falls Mon-Thu, i.e. Jul 4 is Tue-Fri (on a Friday it is the
+//     observed holiday; when Jul 4 is a Sunday, the Friday Jul 2 is a FULL day).
+// New Year's Eve is NOT an NYSE early close (that is the bond market's schedule).
+// Callers check weekends and isNYSEHoliday() separately; this only answers
+// "if the market is open on this date, when does it close?".
+const SESSION_CLOSE_NORMAL_MINS=960;
+const SESSION_CLOSE_EARLY_MINS=780;
 function _getSessionCloseMins(etDateObj){
   const fmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'numeric',day:'numeric',year:'numeric'});
   const parts=fmt.formatToParts(etDateObj);
   const mo=parseInt(parts.find(p=>p.type==='month').value);
   const dy=parseInt(parts.find(p=>p.type==='day').value);
   const yr=parseInt(parts.find(p=>p.type==='year').value);
-  // Check if this date is an early close day (day before a holiday)
-  // Early close is 1pm ET = 780 mins
-  // Day before Independence Day (Jul 3, or Fri if Jul 4 is Sat, or Mon if Jul 4 is Sun -- but market doesn't close early on Mon, just Jul 3/Fri)
-  const dow=etDateObj.toLocaleDateString('en-US',{timeZone:'America/New_York',weekday:'short'});
-  // Jul 3 (or Fri before Jul 5 when Jul 4 is Sat) -- early close
-  if(mo===7&&dy===3)return 780;
-  if(mo===7&&dy===2&&dow==='Fri')return 780; // Fri when Jul 4 is Sun observed Mon
-  // Black Friday (day after Thanksgiving) -- always Fri
-  // Thanksgiving = 4th Thursday of November; compute directly (can't use Set.find)
-  const thanksgivingDate=_nthWeekday(yr,10,4,4);
-  const thanksgivingDay=thanksgivingDate.getUTCDate();
-  if(mo===11&&dy===thanksgivingDay+1)return 780;
-  // Christmas Eve (Dec 24, or Fri if Dec 25 is Sat)
-  if(mo===12&&dy===24)return 780;
-  if(mo===12&&dy===23&&dow==='Fri')return 780;
-  // New Year's Eve (Dec 31, or Fri if Jan 1 is Sat)
-  if(mo===12&&dy===31)return 780;
-  if(mo===12&&dy===30&&dow==='Fri')return 780;
-  return 960; // normal close 4pm ET
+  const dow=new Date(Date.UTC(yr,mo-1,dy)).getUTCDay(); // weekday of this ET calendar date (0=Sun..6=Sat)
+  const monToThu=dow>=1&&dow<=4;
+  if(mo===11&&dy===_nthWeekday(yr,10,4,4).getUTCDate()+1)return SESSION_CLOSE_EARLY_MINS; // day after Thanksgiving
+  if(mo===12&&dy===24&&monToThu)return SESSION_CLOSE_EARLY_MINS; // Christmas Eve
+  if(mo===7&&dy===3&&monToThu)return SESSION_CLOSE_EARLY_MINS; // Jul 3 before a weekday Independence Day
+  return SESSION_CLOSE_NORMAL_MINS;
 }
 
 function minsToHHMM(m){const h=Math.floor(m/60);const mm=m%60;return h>0?`${h}h ${mm}m`:`${mm}m`;}
@@ -206,7 +203,7 @@ function updateMarketBanner(){
   const tzLabel=typeof tzPref!=='undefined'?(tzPref==='UTC'?'UTC':tzPref==='local'?'local':'PT'):'PT';
 
   if(ms.state==='open'){
-    const minsLeft=960-ms.totalMins;
+    const minsLeft=_getSessionCloseMins(ms.now)-ms.totalMins; // real close: 4pm ET, or 1pm ET on early-close days
     const secsLeft=minsLeft*60-ms.sec;
     const inFinal10=minsLeft<=10;
     banner.className='mkt-open';

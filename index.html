@@ -1084,6 +1084,15 @@
     <hr class="divider">
     <div class="card-title" style="margin-bottom:10px"><span class="dot" style="background:var(--accent3)"></span>Release Notes</div>
     <div class="commentary" style="font-size:12px;max-height:400px;overflow-y:auto">
+v4.4.12 -- 2026-11-30
+- Fixed: shortened trading days. On a day the market closes at 1:00pm ET (10:00am PT), such as the day after Thanksgiving, the app kept saying "MARKET OPEN" until 4:00pm ET, so the banner showed a countdown to a close that had already happened. The market state now follows the day's real close: open until 1:00pm ET, after-hours from 1:00pm to 8:00pm ET, as on a regular day. Everything that reads the market state (volume badges, VIX refresh rate, prefetch, the Ticker volume read) inherits the fix.
+- The banner's "closes in" countdown and "(at ... PT)" time now use the real close. Nothing else about the banner changed: there is no new label or advance notice.
+- The price-cache "active window" (the 5-minute freshness rule) now ends one hour after the real close: 2:00pm ET on early-close days instead of 5:00pm ET, which matches the settle rule from build 557.
+- Fixed: the early-close date rule was wrong in places. NYSE's early closes are the day after Thanksgiving, Dec 24 when it falls Monday to Thursday, and Jul 3 when it falls Monday to Thursday. The old rule also shortened Dec 31 (NYSE does not; that is the bond market's schedule) and any Friday Jul 2, Dec 23 or Dec 30 (all full days). Hand-checked against NYSE's published 2026-2028 calendar: Nov 27 and Dec 24 2026, Nov 26 2027, Jul 3 and Nov 24 2028.
+- 28 new deterministic tests: a whole-calendar scan of 2026-2028 that must find exactly NYSE's published early-close days, the days the old rule got wrong, minute-boundary checks (12:59 vs 1:00pm ET, in both standard and daylight time), the active window, the banner text, and source guards. 16 of them fail on build 559, which confirms they exercise the fix.
+- Not changed: the tiny intraday sparkline still spreads its bars across a 390-minute (9:30am to 4:00pm) axis, so on an early-close day it fills only part of its width. Earnings BMO/AMC timing is unchanged (after-hours reports still land after the close).
+- Service worker: v560
+
 v4.4.11 -- 2026-11-28
 - Fixed: the tiny intraday sparkline next to the ticker price did not refresh when the price auto-refreshed on entering the Ticker tab. The sparkline reads its own intraday cache, which Prefetch All and the ticker refresh button wrote, but loadTicker (the path taken when the cache has expired) did not. loadTicker now fetches the 5-minute bars in the same parallel batch as the quote, summary and 2-year history (same 10-second timeout, so the worst-case wait is unchanged) and saves them before the page renders. If that fetch fails or returns fewer than two bars, nothing is written and the previous cache stays.
 - All three paths (loadTicker, the refresh button, Prefetch All) now share one writer for the intraday cache, so they cannot drift apart again.

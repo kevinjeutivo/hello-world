@@ -1,6 +1,6 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const src=fs.readFileSync('js/helpers.js','utf8');
-const names=['_earningsConflictsWithUpcoming','_hasEarningsActualEvidence','_isVerifiedEarningsDate','_earningsHistoryIsUsable','_supplementConfirmedEarnings','promoteEarningsPending'];
+const names=['_isValidISODate','_normalizeEarningsOverride','getEarningsOverride','_earningsDateSuppressed','_earningsConflictsWithUpcoming','_hasEarningsActualEvidence','_isVerifiedEarningsDate','_earningsHistoryIsUsable','_supplementConfirmedEarnings','promoteEarningsPending'];
 const parts=names.map(name=>{const start=src.indexOf('function '+name+'(');assert(start>=0,name);let brace=src.indexOf('{',start),depth=0,end;for(let i=brace;i<src.length;i++){if(src[i]==='{')depth++;else if(src[i]==='}'&&!--depth){end=i+1;break;}}return src.slice(start,end);});
 const records={};const ctx={S:{get:k=>records[k],set:(k,v)=>records[k]=v},_todayET:()=> '2026-10-23',_todayETStart:()=>new Date('2026-10-23T00:00:00Z'),nowPT:()=> '10/23/2026, 10:00 PT',Date,Number};vm.createContext(ctx);vm.runInContext(parts.join('\n'),ctx);
 records.snap_SHOP={earningsDate:'2026-11-03',earningsHistoryYahoo:[{date:'2026-06-30',epsActual:0.42}]};

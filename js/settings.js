@@ -536,6 +536,7 @@ function clearMarketDataCache(){
     if(k.startsWith('earnings_hist_'))continue;
     if(k.startsWith('earnings_confirmed_'))continue;
     if(k.startsWith('earnings_pending_'))continue;
+    if(k.startsWith('earnings_override_'))continue; // user's upcoming-date corrections are user data, never cleanup targets
     // Preserve all income account data (inputs, positions, MMF yields)
     if(k.startsWith('income_acct_'))continue;
     if(k.startsWith('income_'))continue; // catches income_accounts_meta, income_active_account etc.
@@ -624,7 +625,7 @@ function _buildExportData(){
   const _allKeys=Object.keys(localStorage);
   _allKeys.forEach(k=>{
     const _k=k.replace(/^"|"$/g,'');
-    if(_k.startsWith('earnings_hist_')||_k.startsWith('earnings_confirmed_')||_k.startsWith('earnings_pending_')){
+    if(_k.startsWith('earnings_hist_')||_k.startsWith('earnings_confirmed_')||_k.startsWith('earnings_pending_')||_k.startsWith('earnings_override_')){
       const v=S.get(_k);
       if(v!=null&&(!Array.isArray(v)||v.length>0))data.keys[_k]=v;
     }
@@ -1158,6 +1159,7 @@ const IMPORT_PREFIX_VALIDATORS=[
   {test:k=>/^earnings_hist_[A-Za-z0-9^.-]{1,15}$/.test(k), validate:_validateEarningsHist},
   {test:k=>/^earnings_confirmed_[A-Za-z0-9^.-]{1,15}$/.test(k), validate:_validateEarningsConfirmed},
   {test:k=>/^earnings_pending_[A-Za-z0-9^.-]{1,15}$/.test(k), validate:_validateEarningsPending},
+  {test:k=>/^earnings_override_[A-Za-z0-9^.-]{1,15}$/.test(k), validate:_normalizeEarningsOverride}, // helpers.js: mode enum, ISO dates, bmo/amc/null
   {test:k=>/^multiple_hist_[A-Za-z0-9^.-]{1,15}$/.test(k), validate:_validateMultipleHist},
   {test:k=>/^fwdpe_track_[A-Za-z0-9^.-]{1,15}$/.test(k), validate:_validateFwdpeTrack},
   {test:k=>/^nextfy_hist_[A-Za-z0-9^.-]{1,15}$/.test(k), validate:_validateNextfyHist},

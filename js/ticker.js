@@ -105,6 +105,7 @@ async function loadTicker(){
       _prev=_prev||_price;
       const _prevSnap=S.get('snap_'+t);
       const _pmFields=_resolvePostMarketFields(ah,_prevSnap);
+      const _earnRes=_resolveUpcomingEarnings(t,earnings?.earningsCalendar); // provider date, or the user's correction
       snap={
         ticker:t,
         // Falls back to the previously cached name first, ticker symbol
@@ -131,9 +132,9 @@ async function loadTicker(){
         postMarketChange:_pmFields.postMarketChange,
         postMarketChangePct:_pmFields.postMarketChangePct,
         postMarketAsOf:_pmFields.postMarketAsOf,
-        // Earnings from Finnhub calendar (BMO/AMC timing)
-        earningsDate:(()=>{const future=(earnings?.earningsCalendar||[]).filter(e=>e.date>=_todayET()).sort((a,b)=>a.date.localeCompare(b.date));return future[0]?.date||null;})(),
-        earningsHour:(()=>{const future=(earnings?.earningsCalendar||[]).filter(e=>e.date>=_todayET()).sort((a,b)=>a.date.localeCompare(b.date));return future[0]?.hour||null;})(),
+        // Upcoming earnings: the Finnhub calendar's next date (BMO/AMC timing), unless the
+        // user has corrected it -- see _resolveUpcomingEarnings in helpers.js
+        ..._earningsSnapFields(_earnRes),
         // quoteSummary-derived fields (sector/beta/PEG/price targets/etc.) are
         // seeded from the previous cached snap here, NOT left unset -- this
         // object literal gets saved below (and possibly again after the qs
@@ -232,9 +233,8 @@ async function loadTicker(){
       // Promote any pending dates that have now passed
       promoteEarningsPending(t);
       // Save current future earnings date to pending cache
-      const _futE=(earnings?.earningsCalendar||[])
-        .filter(e=>e.date>=_todayET()).sort((a,b)=>a.date.localeCompare(b.date));
-      if(_futE[0]?.date)saveEarningsPending(t,_futE[0].date,_futE[0].hour||null);
+      const _futRes=_resolveUpcomingEarnings(t,earnings?.earningsCalendar);
+      if(_futRes.date)saveEarningsPending(t,_futRes.date,_futRes.hour||null);
       // Supplement confirmed from past calendar entries (opportunistic).
       // NOTE: earningsHistoryYahoo intentionally excluded -- its date field is
       // Yahoo's fiscal PERIOD-END date, not the announcement date, and mining
@@ -2028,8 +2028,7 @@ function renderTickerContent(snap,hist,hist1y,news,recData,upgradesData,isLive,h
   const volRatio=todayVol&&avgVol20?todayVol/avgVol20:null;
   const volRatioLabel=volRatio==null?'':volRatio>=2?'🔥 Unusual':volRatio>=1.5?'🔥 High':volRatio>=1.2?'Elevated':'Normal';
   const volRatioColor=volRatio==null?'var(--text3)':volRatio>=2?'var(--red)':volRatio>=1.5?'rgba(255,165,2,1)':volRatio>=1.2?'var(--warn)':'var(--text2)';
-  const earningsTiming=snap.earningsHour==='bmo'?' (before open)':snap.earningsHour==='amc'?' (after close)':'';
-  const earningsStr=snap.earningsDate?`<div class="earnings-warn" style="margin-top:10px">Earnings: ${snap.earningsDate}${earningsTiming}</div>`:'';
+  const earningsStr=_earningsStripHtml(snap);
   const _52wForIVR=_compute52W(snap.ticker,hist2y);
   const _w52h=_52wForIVR?.high??snap.week52High??null;
   const _w52l=_52wForIVR?.low??snap.week52Low??null;
@@ -2578,6 +2577,136 @@ function _saveAddEarningsDate(ticker){
   _closeAddEarningsDateModal();
   toast('Earnings date added');
   if(currentTicker===ticker)restoreTickerFromCache(ticker);
+}
+
+// ----------------------------------------------------------------------------
+// Upcoming-earnings correction (build 562). The provider's next earnings date
+// can be stale (a cancelled or moved report) or skipped (a missing quarter).
+// The strip below offers "Correct"; the sheet saves earnings_override_<T> via
+// setEarningsOverride() in helpers.js, which every snap writer already honors.
+// ----------------------------------------------------------------------------
+function _earningsStripHtml(snap){
+  const t=snap.ticker;
+  const manual=snap.earningsSource==='manual';
+  const kind=snap.earningsManualKind;
+  if(!snap.earningsDate&&!(manual&&kind==='none'))return '';
+  const timing=h=>h==='bmo'?' (before open)':h==='amc'?' (after close)':'';
+  const q="'"+t+"'";
+  const link=(label,fn)=>'<span onclick="'+fn+'" style="color:var(--accent3);cursor:pointer;font-size:10px;flex-shrink:0">'+label+'</span>';
+  const pill=manual?'<span style="font-size:9px;padding:1px 7px;border-radius:999px;background:rgba(124,106,255,0.18);color:var(--accent3);margin-left:6px">manual</span>':'';
+  const head=kind==='none'
+    ?'<span style="color:var(--text3)">Earnings: none upcoming'+pill+'</span>'
+    :'<span>Earnings: '+_escHtml(snap.earningsDate)+timing(snap.earningsHour)+pill+'</span>';
+  const subs=[];
+  if(manual&&kind==='none')subs.push('Hid provider date '+_escHtml(snap.earningsProviderDate||'')+' &nbsp;'+link('Reset','_resetUpcomingEarnings('+q+')'));
+  else if(manual)subs.push((snap.earningsProviderDate?'Provider says '+_escHtml(snap.earningsProviderDate):'Provider lists no date')+' &nbsp;'+link('Reset','_resetUpcomingEarnings('+q+')'));
+  if(manual&&snap.earningsProviderChange)
+    subs.push('Provider now shows '+_escHtml(snap.earningsProviderChange)+'. '+link('Use it','_resetUpcomingEarnings('+q+')')+' &nbsp;'+link('Keep mine','_keepUpcomingEarnings('+q+')'));
+  const gap=snap.earningsDate?_earningsGapHint(t,snap.earningsDate):null;
+  if(gap)subs.push('<span style="color:var(--warn)">'+_escHtml(gap.text)+'</span>');
+  const boxStyle=kind==='none'?'margin-top:10px;background:var(--surface2);border:1px dashed var(--border)':'margin-top:10px';
+  return '<div class="earnings-warn" style="'+boxStyle+'">'
+    +'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">'+head+link(manual?'Change':'Correct','openUpcomingEarningsModal('+q+')')+'</div>'
+    +(subs.length?'<div style="font-size:10px;margin-top:6px;color:var(--text3);line-height:1.7">'+subs.join('<br>')+'</div>':'')
+    +'</div>';
+}
+function _afterUpcomingEarningsChange(t){
+  if(typeof currentTicker!=='undefined'&&currentTicker===t)restoreTickerFromCache(t);
+}
+function _resetUpcomingEarnings(t){
+  if(clearEarningsOverride(t))toast('Using the provider date');
+  _afterUpcomingEarningsChange(t);
+}
+function _keepUpcomingEarnings(t){
+  if(keepEarningsOverride(t))toast('Keeping your date');
+  _afterUpcomingEarningsChange(t);
+}
+function openUpcomingEarningsModal(ticker){
+  const snap=S.get('snap_'+ticker)||{};
+  const prov=_snapProviderEarnings(snap);
+  const ov=getEarningsOverride(ticker);
+  const canHide=!!prov.date&&prov.date>=_todayET();
+  const hint=prov.date?_earningsGapHint(ticker,prov.date):null;
+  let el=document.getElementById('earn-up-modal');
+  if(!el){
+    el=document.createElement('div');
+    el.className='modal-overlay';
+    el.id='earn-up-modal';
+    document.body.appendChild(el);
+    el.addEventListener('click',e=>{if(e.target===el)_closeUpcomingEarningsModal();});
+  }
+  const provTxt=prov.date
+    ?'Provider says '+_escHtml(prov.date)+(prov.hour==='bmo'?' (before open)':prov.hour==='amc'?' (after close)':'')
+    :'The provider lists no upcoming date';
+  el.innerHTML=
+    '<div class="modal-box" style="max-width:360px;max-height:80vh;overflow-y:auto">'+
+      '<div class="modal-title modal-title-neutral">Correct Earnings Date</div>'+
+      '<div style="font-family:var(--mono);font-size:10px;color:var(--text3);margin-bottom:12px;line-height:1.6">'+_escHtml(ticker)+' -- '+provTxt+'.'+
+        (hint?'<br><span style="color:var(--warn)">'+_escHtml(hint.text)+'</span>':'')+
+      '</div>'+
+      '<div id="earn-up-opt-date" onclick="_setUpcomingEarnMode(&quot;date&quot;)" style="border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px;cursor:pointer">'+
+        '<div style="font-family:var(--mono);font-size:12px;color:var(--text)">Set a different date</div>'+
+        '<div id="earn-up-datebox" style="margin-top:8px">'+
+          '<input class="input" type="date" id="earn-up-date" value="'+(ov&&ov.mode==='date'?_escHtml(ov.date):'')+'" onclick="event.stopPropagation()">'+
+          '<div style="display:flex;gap:6px;margin-top:8px">'+
+            '<button id="earn-up-hour-bmo" class="btn btn-secondary" style="flex:1;font-size:11px;opacity:0.4" onclick="event.stopPropagation();_setUpcomingEarnHour(&quot;bmo&quot;)">BMO</button>'+
+            '<button id="earn-up-hour-amc" class="btn btn-secondary" style="flex:1;font-size:11px;opacity:0.4" onclick="event.stopPropagation();_setUpcomingEarnHour(&quot;amc&quot;)">AMC</button>'+
+            '<button id="earn-up-hour-unk" class="btn btn-secondary" style="flex:1;font-size:11px;opacity:1" onclick="event.stopPropagation();_setUpcomingEarnHour(null)">Unknown</button>'+
+          '</div>'+
+        '</div>'+
+      '</div>'+
+      (canHide?
+      '<div id="earn-up-opt-none" onclick="_setUpcomingEarnMode(&quot;none&quot;)" style="border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px;cursor:pointer">'+
+        '<div style="font-family:var(--mono);font-size:12px;color:var(--text)">Already reported, no upcoming date</div>'+
+      '</div>':'')+
+      '<div style="font-family:var(--mono);font-size:10px;color:var(--text3);line-height:1.6;margin-bottom:14px">Enter the US Eastern date. A manual date stays until it passes. If the provider later shows a different date, you will be asked whether to switch.</div>'+
+      '<div style="display:flex;gap:8px">'+
+        '<button class="btn btn-secondary btn-sm" onclick="_closeUpcomingEarningsModal()">Cancel</button>'+
+        '<button class="btn btn-primary btn-sm" onclick="_saveUpcomingEarnings(&quot;'+_escHtml(ticker)+'&quot;)">Save</button>'+
+      '</div>'+
+    '</div>';
+  el.dataset.mode=(ov&&ov.mode==='none'&&canHide)?'none':'date';
+  el.dataset.hour=(ov&&ov.mode==='date'&&ov.hour)?ov.hour:'';
+  _setUpcomingEarnMode(el.dataset.mode);
+  _setUpcomingEarnHour(el.dataset.hour||null);
+  el.classList.add('open');
+}
+function _setUpcomingEarnMode(mode){
+  const el=document.getElementById('earn-up-modal');
+  if(el)el.dataset.mode=mode;
+  const optDate=document.getElementById('earn-up-opt-date');
+  const optNone=document.getElementById('earn-up-opt-none');
+  const box=document.getElementById('earn-up-datebox');
+  if(optDate)optDate.style.borderColor=mode==='date'?'var(--accent)':'var(--border)';
+  if(optNone)optNone.style.borderColor=mode==='none'?'var(--accent)':'var(--border)';
+  if(box)box.style.display=mode==='date'?'block':'none';
+}
+function _setUpcomingEarnHour(hour){
+  const el=document.getElementById('earn-up-modal');
+  if(el)el.dataset.hour=hour||'';
+  const b=document.getElementById('earn-up-hour-bmo'),a=document.getElementById('earn-up-hour-amc'),u=document.getElementById('earn-up-hour-unk');
+  if(b)b.style.opacity=hour==='bmo'?'1':'0.4';
+  if(a)a.style.opacity=hour==='amc'?'1':'0.4';
+  if(u)u.style.opacity=!hour?'1':'0.4';
+}
+function _closeUpcomingEarningsModal(){
+  const el=document.getElementById('earn-up-modal');
+  if(el)el.classList.remove('open');
+}
+function _saveUpcomingEarnings(ticker){
+  const el=document.getElementById('earn-up-modal');
+  if(!el)return;
+  let res;
+  if(el.dataset.mode==='none')res=setEarningsOverride(ticker,{mode:'none'});
+  else{
+    const d=document.getElementById('earn-up-date')?.value;
+    if(!d){toast('Enter a date');return;}
+    res=setEarningsOverride(ticker,{mode:'date',date:d,hour:el.dataset.hour||null});
+  }
+  if(!res.ok){toast(res.reason);return;}
+  _closeUpcomingEarningsModal();
+  toast('Earnings date updated');
+  _afterUpcomingEarningsChange(ticker);
 }
 
 // Removes a manually-added earnings date entry entirely -- scoped to
@@ -3536,7 +3665,7 @@ async function refreshSingleTicker(){
     }
     if(_rPrice==null)throw new Error('No data available for '+t);
     _rPrev=_rPrev||_rPrice;
-    const futE=(earnings?.earningsCalendar||[]).filter(e=>e.date>=_todayET()).sort((a,b)=>a.date.localeCompare(b.date));
+    const _rEarnRes=_resolveUpcomingEarnings(t,earnings?.earningsCalendar); // provider date, or the user's correction
     const _rPrevSnap=S.get('snap_'+t);
     const _rPmFields=_resolvePostMarketFields(ah,_rPrevSnap);
     const snap={
@@ -3555,7 +3684,7 @@ async function refreshSingleTicker(){
       postMarketChange:_rPmFields.postMarketChange,
       postMarketChangePct:_rPmFields.postMarketChangePct,
       postMarketAsOf:_rPmFields.postMarketAsOf,
-      earningsDate:futE[0]?.date||null,earningsHour:futE[0]?.hour||null,
+      ..._earningsSnapFields(_rEarnRes),
       // Same quoteSummary-preservation reasoning as loadTicker -- see there
       // for the full explanation. Seeded from the previous snap so a
       // quoteSummary failure this run doesn't wipe these fields via the
@@ -3573,9 +3702,8 @@ async function refreshSingleTicker(){
     // Save pending earnings date + promote passed dates to confirmed
     try{
       promoteEarningsPending(t);
-      const _rFutE=(earnings?.earningsCalendar||[])
-        .filter(e=>e.date>=_todayET()).sort((a,b)=>a.date.localeCompare(b.date));
-      if(_rFutE[0]?.date)saveEarningsPending(t,_rFutE[0].date,_rFutE[0].hour||null);
+      const _rFutRes=_resolveUpcomingEarnings(t,earnings?.earningsCalendar);
+      if(_rFutRes.date)saveEarningsPending(t,_rFutRes.date,_rFutRes.hour||null);
       // Supplement from calendar past entries -- see _supplementConfirmedEarnings
       // in helpers.js (shared with loadTicker and prefetch.js)
       _supplementConfirmedEarnings(t,earnings?.earningsCalendar);

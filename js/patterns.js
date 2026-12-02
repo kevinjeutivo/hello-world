@@ -59,7 +59,34 @@ const PATTERN_CHART_COLORS={price:'#e8eaf0',sma50:'#ff9800',sma200:'#7c6af7',bul
 
 function _patternColor(bias){return bias==='bullish'?'var(--green)':'var(--red)';}
 function _patIsNum(v){return typeof v==='number'&&isFinite(v);}
-function _patDaysText(d){return d===0?'today':d+'d';}
+// Session date ('YYYY-MM-DD') of a bar timestamp. Same convention as _tkDateStr in
+// ticker.js: the UTC calendar date of the instant, after _parseHist2yDate has settled
+// epoch-seconds vs ms. Yahoo daily candles are stamped at the 9:30am ET open, so this is
+// the session's own date. It is deliberately NOT formatted in the device or display
+// timezone, which could shift the date for some timezones.
+function _patBarDateKey(ts){
+  try{
+    const d=_parseHist2yDate(ts);
+    if(!d||isNaN(d.getTime()))return null;
+    return d.toISOString().slice(0,10);
+  }catch{return null;}
+}
+// Label for how long ago a badge's event happened. d = trading bars back from the latest
+// bar (so d>=1 is "Nd" in TRADING days); ts = that bar's timestamp.
+// Bar 0 is the latest SESSION, which is only "today" if that session is today's date on the
+// user's own clock (_todayLocal, the same helper the Earnings Today/Yesterday labels use).
+// On a weekend, a market holiday, or Monday before the open it is an earlier day, so it shows
+// that day's weekday ("Fri") instead. Derived from the bar's own date, so it needs no
+// holiday calendar and also covers unscheduled closures. Without a usable date: "latest".
+function _patDaysText(d,ts){
+  if(d!==0)return d+'d';
+  const key=_patBarDateKey(ts);
+  if(!key)return 'latest';
+  let today=null;
+  try{today=_todayLocal();}catch{}
+  if(key===today)return 'today';
+  return new Date(key+'T12:00:00Z').toLocaleDateString('en-US',{weekday:'short',timeZone:'UTC'});
+}
 // Indirection so tests can pin "now".
 function _patNow(){return Date.now();}
 // Epoch seconds, epoch ms, Date or ISO string -> epoch ms (null if unusable).
@@ -221,9 +248,11 @@ function _computePatternsForTicker(ticker,opts){
 
 function _patDateStr(ts){
   try{
-    if(ts==null)return null;
-    const s=_wheelBacktestDateStr(ts,true);
-    return s||null;
+    // Format the bar's SESSION date (see _patBarDateKey), not the device-local date, so the
+    // tooltip never disagrees with the badge's weekday on a device far from the US.
+    const key=_patBarDateKey(ts);
+    if(!key)return null;
+    return new Date(key+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
   }catch{return null;}
 }
 
@@ -236,7 +265,7 @@ function _patternWatchlistBadgeHtml(ticker){
   const color=_patternColor(ev.bias);
   const more=p.events.length>1?' +'+(p.events.length-1):'';
   return'<div style="font-family:var(--mono);font-size:10px">'
-    +'<span style="color:'+color+';font-weight:600">['+ev.label+' &middot; '+_patDaysText(ev.daysAgo)+more+']</span>'
+    +'<span style="color:'+color+';font-weight:600">['+ev.label+' &middot; '+_patDaysText(ev.daysAgo,ev.ts)+more+']</span>'
     +'</div>';
 }
 
@@ -249,7 +278,7 @@ function _patternPillHtml(ev,clickable){
   return'<span'+(clickable?' onclick="_patternsOpenFromHeader()"':'')+' title="'+title+'" style="display:inline-flex;align-items:center;'
     +'border:1px solid '+color+';color:'+color+';background:transparent;font-family:var(--mono);font-size:9px;font-weight:700;'
     +'padding:1px 5px;border-radius:4px;margin-left:5px;vertical-align:middle;letter-spacing:0.3px;text-transform:none;'
-    +(clickable?'cursor:pointer;':'')+'">'+ev.label+' &middot; '+_patDaysText(ev.daysAgo)+'</span>';
+    +(clickable?'cursor:pointer;':'')+'">'+ev.label+' &middot; '+_patDaysText(ev.daysAgo,ev.ts)+'</span>';
 }
 
 // Ticker-tab header badge: top event only (plus "+N"), tap to expand the card.

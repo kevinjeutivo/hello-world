@@ -636,7 +636,7 @@ function _earningsConflictsWithUpcoming(ticker,pastDate){
 // dates. Require a reported EPS actual for a quarter ending 0-75 days before
 // the proposed announcement, and no subsequent quarterly actual before it.
 function _hasEarningsActualEvidence(ticker,eventDate){
-  if(!eventDate||_earningsConflictsWithUpcoming(ticker,eventDate))return false;
+  if(!eventDate||_earningsDateSuppressed(ticker,eventDate)||_earningsConflictsWithUpcoming(ticker,eventDate))return false;
   const history=S.get('snap_'+ticker)?.earningsHistoryYahoo||[];
   return history.some(e=>{
     if(!e.date||e.epsActual==null||!Number.isFinite(Number(e.epsActual)))return false;
@@ -645,6 +645,7 @@ function _hasEarningsActualEvidence(ticker,eventDate){
   });
 }
 function _isVerifiedEarningsDate(ticker,date){
+  if(_earningsDateSuppressed(ticker,date))return false; // never verify a date the user marked as not happening
   // Retain legacy historical data outside the latest 90-day window; Yahoo
   // often returns only four fiscal quarters, not the full chart history.
   const age=(_todayETStart().getTime()-Date.parse(date+'T12:00:00Z'))/86400000;
@@ -1381,6 +1382,7 @@ const _EARN_EVICT_DAYS = 740;
 // Only saves future dates.
 function saveEarningsPending(ticker, date, hour){
   if(!ticker||!date)return;
+  if(_earningsDateSuppressed(ticker,date))return; // user marked this provider date as not happening
   try{
     if(new Date(date)<=new Date())return; // only save future dates
     const pending=S.get('earnings_pending_'+ticker)||[];
@@ -1419,6 +1421,231 @@ function promoteEarningsPending(ticker){
     if(future.length!==pending.length)S.set('earnings_pending_'+ticker,future);
     return changed;
   }catch{return false;}
+}
+
+// ============================================================================
+// Upcoming-earnings override (build 562)
+//
+// The provider (Finnhub's calendar) is the only source of the UPCOMING earnings
+// date, and it can be wrong in two ways the app could not previously correct:
+//   - stale: a date the company has since cancelled or moved (CrowdStrike kept
+//     showing a Dec 1 report after it had already reported on Nov 23), and
+//   - skipped: a date far too late because a quarter is missing (Corning showed
+//     April when the next report is expected in late January).
+//
+// earnings_override_<TICKER> = {
+//   mode: 'date' | 'none',
+//   date, hour,              // mode 'date': the manual date (+ 'bmo'|'amc'|null)
+//   providerDate/Hour,       // what the provider said when the override was saved
+//   seenProviderDate/Hour,   // what it said on the most recent successful fetch
+//   dismissedProviderDate,   // a changed provider date the user answered "Keep mine" to
+//   setTs }
+//
+// It is stored SEPARATELY from snap_<T>, which is rebuilt on every fetch, so a
+// partial or failed fetch can never wipe it. All three snap writers (prefetch.js,
+// loadTicker and refreshSingleTicker in ticker.js) go through
+// _resolveUpcomingEarnings(), so every consumer of snap.earningsDate inherits it.
+//
+//   mode 'date': shown instead of the provider's date until the manual date has
+//     passed, or the provider catches up to the same date (override then drops).
+//     If the provider later shows a DIFFERENT date than it did at save time, the
+//     manual date keeps winning but a "Use it / Keep mine" prompt is surfaced.
+//   mode 'none' ("already reported"): hides only the specific provider date that
+//     was marked. If the provider moves on to another date, nothing is hidden
+//     any more. The record is kept as a tombstone so the cancelled date can
+//     never later be saved as pending or confirmed as a real report.
+const _EARN_GAP_HINT_DAYS=130; // quarterly reporters are ~90 days apart; flag well beyond that
+
+function _normalizeEarningsOverride(v){
+  if(!v||typeof v!=='object')return null;
+  const mode=(v.mode==='date'||v.mode==='none')?v.mode:null;
+  if(!mode)return null;
+  const iso=x=>(typeof x==='string'&&_isValidISODate(x))?x:null;
+  const hr=h=>(h==='bmo'||h==='amc')?h:null;
+  const o={
+    mode,
+    date:iso(v.date),hour:hr(v.hour),
+    providerDate:iso(v.providerDate),providerHour:hr(v.providerHour),
+    seenProviderDate:iso(v.seenProviderDate),seenProviderHour:hr(v.seenProviderHour),
+    dismissedProviderDate:iso(v.dismissedProviderDate),
+    setTs:(typeof v.setTs==='string')?v.setTs.slice(0,60):null
+  };
+  if(mode==='date'&&!o.date)return null;
+  if(mode==='none'){if(!o.providerDate)return null;o.date=null;o.hour=null;}
+  return o;
+}
+function getEarningsOverride(ticker){
+  if(!ticker)return null;
+  try{return _normalizeEarningsOverride(S.get('earnings_override_'+ticker));}catch{return null;}
+}
+// True if the user marked this provider date as not happening (a 'none' override).
+function _earningsDateSuppressed(ticker,date){
+  if(!date)return false;
+  const ov=getEarningsOverride(ticker);
+  return !!ov&&ov.mode==='none'&&ov.providerDate===date;
+}
+// Earliest provider row dated today or later (ET), or null. Null for a missing
+// (failed) calendar as well as an empty one; callers needing the difference test
+// Array.isArray(rows) themselves.
+function _providerUpcomingEarnings(rows){
+  if(!Array.isArray(rows))return null;
+  const today=_todayET();
+  const fut=rows.filter(e=>e&&typeof e.date==='string'&&e.date>=today).sort((a,b)=>a.date.localeCompare(b.date));
+  return fut[0]?{date:fut[0].date,hour:fut[0].hour||null}:null;
+}
+// The one place the upcoming earnings date is decided. calendarRows is
+// earnings?.earningsCalendar exactly as fetched: undefined/null when the fetch
+// failed, an array (possibly empty) when it succeeded.
+function _resolveUpcomingEarnings(ticker,calendarRows){
+  const today=_todayET();
+  const fetched=Array.isArray(calendarRows);
+  const prov=_providerUpcomingEarnings(calendarRows);
+  const out={date:prov?.date||null,hour:prov?.hour||null,source:'provider',manualKind:null,
+    providerDate:prov?.date||null,providerHour:prov?.hour||null,providerChange:null};
+  let ov=getEarningsOverride(ticker);
+  if(!ov)return out;
+  const key='earnings_override_'+ticker;
+  try{
+    // Remember what the provider says now (only from a successful fetch).
+    if(fetched&&((prov?.date||null)!==ov.seenProviderDate||(prov?.hour||null)!==ov.seenProviderHour)){
+      ov={...ov,seenProviderDate:prov?.date||null,seenProviderHour:prov?.hour||null};
+      S.set(key,ov);
+    }
+    if(ov.mode==='date'){
+      if(ov.date<today){S.del(key);return out;}               // manual date has passed
+      if(prov&&prov.date===ov.date){S.del(key);return out;}   // provider caught up
+      out.date=ov.date;out.hour=ov.hour;out.source='manual';out.manualKind='date';
+      if(prov&&prov.date!==ov.providerDate&&prov.date!==ov.dismissedProviderDate)
+        out.providerChange={date:prov.date,hour:prov.hour};
+      return out;
+    }
+    // mode 'none'
+    const age=(Date.parse(today+'T12:00:00Z')-Date.parse(ov.providerDate+'T12:00:00Z'))/86400000;
+    if(age>_EARN_EVICT_DAYS+10){S.del(key);return out;}       // tombstone retention, matches pending/confirmed eviction
+    if(ov.providerDate<today)return out;                      // date has passed: tombstone only
+    if(prov&&prov.date!==ov.providerDate)return out;          // provider moved on: nothing left to hide
+    out.date=null;out.hour=null;out.source='manual';out.manualKind='none';
+    out.providerDate=ov.providerDate;out.providerHour=ov.providerHour;
+    return out;
+  }catch{return out;}
+}
+// The snap fields a resolution produces. Spread into every snap literal.
+function _earningsSnapFields(res){
+  return{
+    earningsDate:res.date||null,earningsHour:res.hour||null,
+    earningsSource:res.source||'provider',earningsManualKind:res.manualKind||null,
+    earningsProviderDate:res.providerDate||null,earningsProviderHour:res.providerHour||null,
+    earningsProviderChange:res.providerChange?res.providerChange.date:null
+  };
+}
+// What the PROVIDER says, as recorded on a cached snap (a manual date on the snap
+// is not the provider's).
+function _snapProviderEarnings(snap){
+  if(!snap)return{date:null,hour:null};
+  if(snap.earningsSource==='manual')return{date:snap.earningsProviderDate||null,hour:snap.earningsProviderHour||null};
+  return{date:snap.earningsDate||null,hour:snap.earningsHour||null};
+}
+function _removeEarningsPendingDate(ticker,date){
+  try{
+    const pending=S.get('earnings_pending_'+ticker)||[];
+    const kept=pending.filter(p=>p&&p.date!==date);
+    if(kept.length!==pending.length)S.set('earnings_pending_'+ticker,kept);
+  }catch{}
+}
+// Push a resolution into the already-cached copies so every screen reflects a
+// change immediately instead of waiting for the next refresh.
+function _applyResolvedEarningsToCaches(ticker,res){
+  try{
+    const snap=S.get('snap_'+ticker);
+    if(snap)S.set('snap_'+ticker,{...snap,..._earningsSnapFields(res)});
+    const patchList=list=>res.date
+      ?list.map(e=>e&&e.ticker===ticker?{...e,earningsDate:res.date,earningsHour:res.hour||null,
+          ...(typeof daysUntilDate==='function'&&Object.prototype.hasOwnProperty.call(e,'daysUntil')?{daysUntil:daysUntilDate(res.date)??e.daysUntil}:{})}:e)
+      :list.filter(e=>!(e&&e.ticker===ticker));
+    const cached=S.get('earnings_data');
+    if(cached&&Array.isArray(cached.data))S.set('earnings_data',{...cached,data:patchList(cached.data)});
+    if(typeof earningsAllData!=='undefined'&&Array.isArray(earningsAllData))earningsAllData=patchList(earningsAllData);
+  }catch{}
+}
+// Save a user correction. spec: {mode:'date',date,hour} or {mode:'none'}.
+// Returns {ok:true} or {ok:false,reason}.
+function setEarningsOverride(ticker,spec){
+  if(!ticker||!spec)return{ok:false,reason:'Nothing to save'};
+  const snap=S.get('snap_'+ticker);
+  const prov=_snapProviderEarnings(snap);
+  const today=_todayET();
+  const prev=getEarningsOverride(ticker);
+  let ov;
+  if(spec.mode==='none'){
+    if(!prov.date||prov.date<today)return{ok:false,reason:'No upcoming provider date to hide'};
+    ov={mode:'none',date:null,hour:null,providerDate:prov.date,providerHour:prov.hour,
+      seenProviderDate:prov.date,seenProviderHour:prov.hour,dismissedProviderDate:null,setTs:nowPT()};
+  }else if(spec.mode==='date'){
+    if(typeof spec.date!=='string'||!_isValidISODate(spec.date))return{ok:false,reason:'Enter a valid date'};
+    if(spec.date<today)return{ok:false,reason:'The date must be today or later'};
+    if(prov.date&&spec.date===prov.date)return{ok:false,reason:'The provider already shows that date'};
+    ov={mode:'date',date:spec.date,hour:(spec.hour==='bmo'||spec.hour==='amc')?spec.hour:null,
+      providerDate:prov.date,providerHour:prov.hour,seenProviderDate:prov.date,seenProviderHour:prov.hour,
+      dismissedProviderDate:null,setTs:nowPT()};
+  }else return{ok:false,reason:'Unknown correction'};
+  S.set('earnings_override_'+ticker,ov);
+  // Pending cache: drop a previous manual date, then either remove the date marked
+  // as not happening, or record the manual date so it can be confirmed once it passes.
+  if(prev&&prev.mode==='date'&&prev.date!==ov.date)_removeEarningsPendingDate(ticker,prev.date);
+  if(ov.mode==='none')_removeEarningsPendingDate(ticker,ov.providerDate);
+  else saveEarningsPending(ticker,ov.date,ov.hour);
+  _applyResolvedEarningsToCaches(ticker,_resolveUpcomingEarnings(ticker,_calendarRowsFromOverride(ov)));
+  return{ok:true};
+}
+// Rows to feed the resolver right after a save, built from what the provider said
+// at save time (no network). Mirrors the shape of a calendar row.
+function _calendarRowsFromOverride(ov){
+  const d=ov.seenProviderDate;
+  return d?[{date:d,hour:ov.seenProviderHour||null}]:[];
+}
+// Reset / "Use it": remove the override and show what the provider says.
+function clearEarningsOverride(ticker){
+  const ov=getEarningsOverride(ticker);
+  if(!ov)return false;
+  S.del('earnings_override_'+ticker);
+  if(ov.mode==='date')_removeEarningsPendingDate(ticker,ov.date);
+  const d=ov.seenProviderDate&&ov.seenProviderDate>=_todayET()?ov.seenProviderDate:null;
+  _applyResolvedEarningsToCaches(ticker,{date:d,hour:d?ov.seenProviderHour:null,source:'provider',manualKind:null,
+    providerDate:d,providerHour:d?ov.seenProviderHour:null,providerChange:null});
+  return true;
+}
+// "Keep mine": stop prompting about the provider's current (changed) date.
+function keepEarningsOverride(ticker){
+  const ov=getEarningsOverride(ticker);
+  if(!ov||ov.mode!=='date')return false;
+  S.set('earnings_override_'+ticker,{...ov,dismissedProviderDate:ov.seenProviderDate});
+  const snap=S.get('snap_'+ticker);
+  if(snap)S.set('snap_'+ticker,{...snap,earningsProviderChange:null});
+  return true;
+}
+// Last confirmed/verified report date on or before today, from the same trust
+// filters the rest of the earnings pipeline uses.
+function _lastEarningsReportDate(ticker){
+  const today=_todayET();
+  let best=null;
+  const consider=d=>{if(typeof d==='string'&&d<=today&&(!best||d>best))best=d;};
+  try{
+    (S.get('earnings_confirmed_'+ticker)||[]).forEach(c=>consider(c&&c.date));
+    (S.get('earnings_hist_'+ticker)?.data||[]).forEach(e=>{
+      if(e&&_earningsHistoryIsUsable(ticker,e))consider(e.override?.date||e.date);
+    });
+  }catch{}
+  return best;
+}
+// Flag-only sanity hint: an upcoming date unusually far after the last report
+// often means the provider skipped a quarter. Never changes any date.
+function _earningsGapHint(ticker,upcomingDate){
+  if(!upcomingDate)return null;
+  const last=_lastEarningsReportDate(ticker);
+  if(!last||last>=upcomingDate)return null;
+  const days=Math.round((Date.parse(upcomingDate+'T12:00:00Z')-Date.parse(last+'T12:00:00Z'))/86400000);
+  if(days<=_EARN_GAP_HINT_DAYS)return null;
+  return{days,lastDate:last,text:days+' days after the last report (usually about 90)'};
 }
 
 // Parse an addedTs string (format: "MM/DD/YYYY, HH:MM PT/UTC/local") into a

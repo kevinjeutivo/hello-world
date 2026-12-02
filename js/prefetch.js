@@ -128,7 +128,7 @@ async function prefetchAll(){
       }
       if(_ahQ&&_ahQ.price){
         const _pf=_ahQ.price,_pp=_ahQ.prevClose||_ahQ.price;
-        const _futE=(earnings?.earningsCalendar||[]).filter(e=>e.date>=_todayET()).sort((a,b)=>a.date.localeCompare(b.date));
+        const _earnRes=_resolveUpcomingEarnings(t,earnings?.earningsCalendar); // provider date, or the user's correction
         const _pfPrevSnap=S.get('snap_'+t);
         const _pfPmFields=_resolvePostMarketFields(_ahQ,_pfPrevSnap);
         const _sn2={ticker:t,name:_ahQ.name||_pfPrevSnap?.name||t,price:_pf,prevClose:_pp,
@@ -144,7 +144,7 @@ async function prefetchAll(){
           postMarketChange:_pfPmFields.postMarketChange,
           postMarketChangePct:_pfPmFields.postMarketChangePct,
           postMarketAsOf:_pfPmFields.postMarketAsOf,
-          earningsDate:_futE[0]?.date||null,earningsHour:_futE[0]?.hour||null,
+          ..._earningsSnapFields(_earnRes),
           // Same quoteSummary-preservation reasoning as loadTicker/refreshSingleTicker
           // in ticker.js -- seeded from the previous snap so a quoteSummary
           // failure this run doesn't wipe these fields via the unconditional save below.
@@ -221,9 +221,8 @@ async function prefetchAll(){
     // Pending earnings: promote passed dates, save current future date
     try{
       promoteEarningsPending(t);
-      const _pfFutE=(earnings?.earningsCalendar||[])
-        .filter(e=>e.date>=_todayET()).sort((a,b)=>a.date.localeCompare(b.date));
-      if(_pfFutE[0]?.date)saveEarningsPending(t,_pfFutE[0].date,_pfFutE[0].hour||null);
+      const _pfRes=_resolveUpcomingEarnings(t,earnings?.earningsCalendar);
+      if(_pfRes.date)saveEarningsPending(t,_pfRes.date,_pfRes.hour||null);
       // Supplement confirmed from past calendar entries -- see
       // _supplementConfirmedEarnings in helpers.js (shared with loadTicker
       // and refreshSingleTicker)

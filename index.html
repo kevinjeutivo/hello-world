@@ -1090,6 +1090,13 @@
     <hr class="divider">
     <div class="card-title" style="margin-bottom:10px"><span class="dot" style="background:var(--accent3)"></span>Release Notes</div>
     <div class="commentary" style="font-size:12px;max-height:400px;overflow-y:auto">
+v4.4.15 -- 2026-12-03
+- Fixed: a vertical gap above the tab bar on the Ticker and Options tabs, which also hid the top half of the ticker strip (for example "AMZN $260.90"). It appeared when the market banner fit on one line and there was no VIX badge, and it went away whenever the banner wrapped to two lines. The cause was the tab bar having its own sticky positioning (a fixed 94px offset) inside the header container that is already sticky. That nested setting served no purpose except to push the tab bar down onto the ticker strip whenever the header stack was short enough. The tab bar no longer has its own sticky positioning; the header container still keeps the whole stack pinned.
+- Why it seemed to come and go: the banner wraps to a second line depending on the exact characters in its countdown, so a single digit could flip it ("closes in 3h 3m" fit on one line, "closes in 2h 57m" wrapped). It only showed on tabs that display the ticker strip, because the bar had room to slide only when something sat below it.
+- To confirm on your device: on the Ticker or Options tab while the banner is on one line (for example late in the session or after hours), the tab bar should sit directly under the header with the ticker strip fully visible. If a gap still appears, the cause is something else; send a screenshot taken at that moment.
+- Tests: source guards that the tab bar has no sticky positioning or top offset, keeps its stacking order, and still sits inside the sticky header container with the ticker strip after it.
+- Service worker: v563
+
 v4.4.14 -- 2026-12-01
 - New: you can now correct the upcoming earnings date. The provider's date can be stale (CrowdStrike kept showing a Dec 1 report after it had already reported on Nov 23 and cancelled the Dec 1 call) or skipped (Corning showed April when the next report is expected in late January), and there was no way to fix either until the wrong date had passed. The Ticker page's Earnings strip now has a Correct link. You can set a different date (with BMO/AMC) or mark the report as already reported with no upcoming date.
 - A correction applies everywhere that uses the date: Dashboard scoring, the Earnings tab, Options earnings warnings and the freshness label. It is applied in one shared place used by all three refresh paths (prefetch, Ticker load, single-ticker refresh), and it is stored separately from the price snapshot, so a failed or partial refresh can never wipe it.

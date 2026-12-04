@@ -34,7 +34,10 @@ html,body{background:var(--bg);color:var(--text);font-family:var(--sans);font-si
 .vix-status-high{background:rgba(255,71,87,0.2);color:var(--red);border:1px solid rgba(255,71,87,0.4)}
 .vix-status-extreme{background:rgba(124,106,247,0.2);color:#b39ddb;border:1px solid rgba(124,106,247,0.4)}
 /* Nav tabs */
-.nav-tabs{display:flex;background:var(--surface);border-bottom:1px solid var(--border);overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;position:sticky;top:94px;z-index:99}
+/* The tab bar must NOT be sticky itself: it lives inside #sticky-chrome, which already sticks the whole header stack.
+   A nested position:sticky;top:94px here could only ever slide the bar DOWN onto the ticker strip whenever the stack
+   was short (one-line market banner, no VIX badge) -- the build 562 gap. position:relative keeps its z-index. */
+.nav-tabs{display:flex;background:var(--surface);border-bottom:1px solid var(--border);overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;position:relative;z-index:99}
 .nav-tabs::-webkit-scrollbar{display:none}
 .nav-tab{flex:0 0 auto;padding:10px 13px;font-family:var(--mono);font-size:11px;color:var(--text3);border:none;background:none;cursor:pointer;border-bottom:2px solid transparent;white-space:nowrap;transition:all 0.2s}
 .nav-tab.active{color:var(--accent);border-bottom-color:var(--accent)}
